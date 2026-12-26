@@ -119,7 +119,7 @@ final readonly class ESDBEventStore implements EventStore
         }
         Assert::minCount($events, 1, 'At least one event is required to append');
         $convertedEvents = $events->map($this->convertEvent(...));
-        $preconditions = $condition !== null ? self::convertAppendCondition($condition) : [];
+        $preconditions = $condition !== null ? $this->convertAppendCondition($condition) : [];
         try {
             $writtenEvents = $this->client->writeEvents($convertedEvents, $preconditions);
         } catch (DbApiException $exception) {
@@ -155,10 +155,10 @@ final readonly class ESDBEventStore implements EventStore
     /**
      * @return array<int, mixed>
      */
-    private static function convertAppendCondition(AppendCondition $condition): array
+    private function convertAppendCondition(AppendCondition $condition): array
     {
         $eventQLParts = ['FROM e IN events'];
-        $eventQLConditions = self::convertQueryToEventQLConditions($condition->failIfEventsMatch);
+        $eventQLConditions = $this->convertQueryToEventQLConditions($condition->failIfEventsMatch);
         if ($condition->after !== null) {
             $eventQLConditions[] = '(e.id AS INT + 1) > ' . $condition->after->value;
         }
@@ -179,7 +179,7 @@ final readonly class ESDBEventStore implements EventStore
     /**
      * @return array<int, string>
      */
-    private static function convertQueryToEventQLConditions(Query $query, bool|null &$onlyLastEvent = null): array
+    private function convertQueryToEventQLConditions(Query $query, bool|null &$onlyLastEvent = null): array
     {
         if (!$query->hasItems()) {
             return [];
@@ -192,7 +192,7 @@ final readonly class ESDBEventStore implements EventStore
             }
             $subParts = [];
             if ($item->eventTypes !== null) {
-                $subParts[] = '["' . implode('","', array_map(static fn(string $type) => "events.dcb.$type", $item->eventTypes->toStringArray())) . '"] CONTAINS e.type';
+                $subParts[] = '["' . implode('","', array_map(fn(string $type) => $this->eventTypePrefix . $type, $item->eventTypes->toStringArray())) . '"] CONTAINS e.type';
             }
             if ($item->tags !== null) {
                 $subParts[] = implode(' AND ', array_map(static fn(string $tag) => "e.data.tags CONTAINS \"$tag\"", $item->tags->toStrings()));
@@ -202,7 +202,7 @@ final readonly class ESDBEventStore implements EventStore
         if ($onlyLastEvent && $numberOfCriteria > 1) {
             throw new RuntimeException('This adapter supports the "onlyLastEvent" flag only for queries that contain a single criterion');
         }
-        return [implode(') OR (', $eventQLParts)];
+        return ['(' . implode(') OR (', $eventQLParts) . ')'];
     }
 
     /**
