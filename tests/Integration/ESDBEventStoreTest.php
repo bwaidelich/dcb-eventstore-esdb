@@ -6,8 +6,13 @@ namespace Wwwision\DCBEventStoreESDB\Tests\Integration;
 use PHPUnit\Framework\Attributes\CoversClass;
 use RuntimeException;
 use Thenativeweb\Eventsourcingdb\Container;
+use Wwwision\DCBEventStore\AppendCondition\AppendCondition;
+use Wwwision\DCBEventStore\Event\Event;
+use Wwwision\DCBEventStore\Exceptions\ConditionalAppendFailed;
 use Wwwision\DCBEventStore\Query\Query;
 use Wwwision\DCBEventStore\Query\QueryItem;
+use Wwwision\DCBEventStore\ReadOptions;
+use Wwwision\DCBEventStore\SequencedEvent\SequencePosition;
 use Wwwision\DCBEventStore\Tests\Integration\EventStoreTestBase;
 use Wwwision\DCBEventStoreESDB\ESDBEventStore;
 
@@ -30,6 +35,37 @@ final class ESDBEventStoreTest extends EventStoreTestBase
     public function tearDown(): void
     {
         $this->testContainer?->stop();
+    }
+
+    public function test_read_applies_minimum_position_to_all_query_items(): void
+    {
+        $this->appendDummyEvents();
+        $query = Query::fromItems(QueryItem::create(eventTypes: 'SomeEventType'), QueryItem::create(eventTypes: 'SomeOtherEventType'));
+        self::assertEventStream($this->stream($query, ReadOptions::create(from: 5)), [
+            ['position' => 5],
+            ['position' => 6],
+        ]);
+    }
+
+    public function test_append_condition_applies_position_to_all_query_items(): void
+    {
+        $this->appendDummyEvents();
+        $query = Query::fromItems(QueryItem::create(eventTypes: 'SomeEventType'), QueryItem::create(eventTypes: 'SomeOtherEventType'));
+        $position = $this->conditionalAppendEvent(['type' => 'SomeEventType'], $query, SequencePosition::fromInteger(6));
+        self::assertSame(7, $position->value);
+    }
+
+    public function test_custom_event_type_prefix_is_used_in_queries_and_append_conditions(): void
+    {
+        $eventStore = $this->createEventStore()->with(eventTypePrefix: 'tld.domain.');
+        $eventStore->append(Event::create(type: 'SomeEventType', data: 'a'));
+        $query = Query::fromItems(QueryItem::create(eventTypes: 'SomeEventType'));
+        self::assertEventStream($eventStore->read($query), [
+            ['type' => 'SomeEventType', 'data' => 'a'],
+        ]);
+
+        $this->expectException(ConditionalAppendFailed::class);
+        $eventStore->append(Event::create(type: 'SomeEventType', data: 'b'), AppendCondition::create($query));
     }
 
     public function test_read_does_not_fail_if_onlyLastEvent_flag_is_used_in_query_with_single_item(): void
