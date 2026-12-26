@@ -32,6 +32,7 @@ final class ConcurrencyTest extends EventStoreConcurrencyTestBase
     {
         self::$testContainer?->stop();
         self::$testContainer = null;
+        unset($_ENV['DCB_TEST_ESDB_URL']);
         putenv('DCB_TEST_ESDB_URL');
         putenv('DCB_TEST_ESDB_API_KEY');
     }
@@ -44,6 +45,8 @@ final class ConcurrencyTest extends EventStoreConcurrencyTestBase
                 self::$testContainer = (new Container())->withImageTag('preview');
                 self::$testContainer->start();
                 $esdbUrl = self::$testContainer->getBaseUrl();
+                // Composer only passes variables on to child processes that are also part of $_ENV or $_SERVER
+                $_ENV['DCB_TEST_ESDB_URL'] = $esdbUrl;
                 putenv('DCB_TEST_ESDB_URL=' . $esdbUrl);
             }
             self::$eventStore = ESDBEventStore::create($esdbUrl, getenv('DCB_TEST_ESDB_API_KEY') ?: 'secret');

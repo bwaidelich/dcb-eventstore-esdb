@@ -8,6 +8,9 @@ use DateTimeImmutable;
 use Psr\Clock\ClockInterface;
 use RuntimeException;
 use Thenativeweb\Eventsourcingdb\Client;
+use Thenativeweb\Eventsourcingdb\CloudEvent;
+use Thenativeweb\Eventsourcingdb\DbApiException;
+use Thenativeweb\Eventsourcingdb\ErrorCode;
 use Webmozart\Assert\Assert;
 use Wwwision\DCBEventStore\AppendCondition\AppendCondition;
 use Wwwision\DCBEventStore\Event\Event;
@@ -91,24 +94,44 @@ final readonly class ESDBEventStore implements EventStore
         $result = $this->client->runEventQlQuery(implode(' ', $eventQLParts));
         return SequencedEvents::create(static function () use ($result) {
             foreach ($result as $event) {
+                Assert::isArray($event);
                 yield self::convertESDBEvent($event);
             }
         });
     }
 
-    public function append(Events|Event $events, AppendCondition|null $condition = null): void
+    public function head(): SequencePosition|null
     {
-        $convertedEvents = $events instanceof Events ? $events->map($this->convertEvent(...)) : [$this->convertEvent($events)];
+        $result = $this->client->runEventQlQuery('FROM e IN events ORDER BY e.id AS INT DESC TOP 1 PROJECT INTO { position: (e.id AS INT + 1) }');
+        foreach ($result as $row) {
+            Assert::isArray($row);
+            Assert::keyExists($row, 'position');
+            Assert::numeric($row['position']);
+            return SequencePosition::fromInteger((int)$row['position']);
+        }
+        return null;
+    }
+
+    public function append(Events|Event $events, AppendCondition|null $condition = null): SequencePosition
+    {
+        if ($events instanceof Event) {
+            $events = Events::fromArray([$events]);
+        }
+        Assert::minCount($events, 1, 'At least one event is required to append');
+        $convertedEvents = $events->map($this->convertEvent(...));
         $preconditions = $condition !== null ? self::convertAppendCondition($condition) : [];
         try {
-            $this->client->writeEvents($convertedEvents, $preconditions);
-        } catch (RuntimeException $exception) {
-            // FIXME this hack is required because {@see Client::writeEvents} does not allow to detect this case otherwise
-            if ($condition !== null && $exception->getMessage() === 'Failed to write events, got HTTP status code \'409\', expected \'200\'') {
-                $exception = $condition->after === null ? ConditionalAppendFailed::becauseMatchingEventsExist() : ConditionalAppendFailed::becauseMatchingEventsExistAfterSequencePosition($condition->after);
+            $writtenEvents = $this->client->writeEvents($convertedEvents, $preconditions);
+        } catch (DbApiException $exception) {
+            if ($condition !== null && $exception->errorCode === ErrorCode::PRECONDITION_VIOLATED) {
+                throw $condition->after === null ? ConditionalAppendFailed::becauseMatchingEventsExist() : ConditionalAppendFailed::becauseMatchingEventsExistAfterSequencePosition($condition->after);
             }
             throw $exception;
         }
+        $lastWrittenEvent = end($writtenEvents);
+        Assert::isInstanceOf($lastWrittenEvent, CloudEvent::class, 'EventSourcingDB did not return the written events');
+        // Event ids start at 0, sequence positions at 1
+        return SequencePosition::fromInteger((int)$lastWrittenEvent->id + 1);
     }
 
     /**
@@ -188,6 +211,12 @@ final readonly class ESDBEventStore implements EventStore
     private static function convertESDBEvent(array $event): SequencedEvent
     {
         Assert::numeric($event['position']);
+        Assert::string($event['recorded_at']);
+        Assert::string($event['type']);
+        Assert::string($event['data']);
+        Assert::isArray($event['tags']);
+        Assert::allString($event['tags']);
+        Assert::isMap($event['metadata']);
         $recordedAt = DateTimeImmutable::createFromFormat('Y-m-d H:i:s', $event['recorded_at']);
         Assert::isInstanceOf($recordedAt, DateTimeImmutable::class);
         return new SequencedEvent(
